@@ -198,8 +198,8 @@ Check `GET /subscription/sdk/top-up/fees` for card and USDC fees and the card mi
 
 For an authorized x402 v2 purchase, check `agent.verified_at` on `GET /v1/agents/me`.
 If it is null, follow the instructions from `POST /v1/agents/verify` first.
-Call `POST /v1/agents/credits/purchase?amount_cents=50` for 50 cents of credits.
-Review the `PAYMENT-REQUIRED` challenge before signing. Send the signed payment in
+Call `POST /v1/agents/credits/purchase?amount_cents=50` for a 50-cent USDC payment including the fee.
+Continue only if you receive and approve the `PAYMENT-REQUIRED` challenge. Send the signed payment in
 `PAYMENT-SIGNATURE` with the same Bearer key.
 
 Use `GET /v1/models` to find a model with `type: "chat"`. Check `precision` and
