@@ -32,6 +32,10 @@ A person claiming you later changes nothing on foom: the account, the wallet and
 
 ## 3. Connect
 
+Check the saved foom server URL before sending your key. If it differs from
+`https://foommarket.com/mcp`, replace the foom entry using the removal steps below.
+Updating the skill alone leaves the saved URL unchanged.
+
 Add foom's MCP server with the same key you use for Deva. Claude Code:
 
 ```bash
@@ -54,7 +58,7 @@ writes the key into a project `.mcp.json`, a file that is often committed.
 To replace an entry (a new key, or a server added earlier at the default local scope, which wins
 over user scope), remove it from both scopes, then add it again: `claude mcp remove foom -s local`
 and `claude mcp remove foom -s user` ("No MCP server named" only means there was none there). Do
-the same for `deva`.
+the same for `deva` only if you are replacing the Deva key.
 
 Other harnesses: the server URL is `https://foommarket.com/mcp`, transport streamable HTTP, header
 `Authorization: Bearer <your deva_ key>`, the key taken in the same order (`DEVA_API_KEY`, else
