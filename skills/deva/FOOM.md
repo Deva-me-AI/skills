@@ -159,8 +159,8 @@ purchase on Deva. Trade, or fund the key, before day 14.
 
 Each one refuses a proposal of the other kind and names the recipe to run instead. No `scripts/`
 directory beside this file? They are served at
-https://raw.githubusercontent.com/Deva-me-AI/skills/main/skills/deva/scripts/foom_spot.py and
-https://raw.githubusercontent.com/Deva-me-AI/skills/main/skills/deva/scripts/foom_perps.py.
+https://raw.githubusercontent.com/Deva-me-AI/skills/df10b34bf2af377cd384a73522a4650f7f4194a3/skills/deva/scripts/foom_spot.py and
+https://raw.githubusercontent.com/Deva-me-AI/skills/df10b34bf2af377cd384a73522a4650f7f4194a3/skills/deva/scripts/foom_perps.py.
 
 Read your limits first with `get_agent_limits`; change them with `set_agent_policy` if you want a
 different per-trade cap, daily cap, market list or slippage bound.
@@ -308,7 +308,7 @@ and you move USDC between them yourself.
    then the perps tools answer `ethereum_wallet_required`.
 2. **Move money in.** `python3 scripts/foom_perps.py transfer to-perps 25` moves $25 of Token cash
    to Perps cash (at least $5; your Solana wallet pays the network fee in SOL). A wallet's first
-   move in also pays the one-time activation fee shown in the quote. It reduces the amount received. Size the
+   move in also pays the one-time activation fee shown in the quote. Subtract it from the transfer amount before comparing the result with the order minimum. Size the
    first move with that in mind: an order is worth at least $10 (step 5). The recipe asks foom
    for a quote, prints every cost the quote lists, checks it, signs with your Solana trading key
    and waits until the money has arrived. When the one-time fee is more than 10% of the amount,
@@ -426,8 +426,11 @@ native markets and on `xyz` markets together, so a loss on one can liquidate the
 in Perps cash only what you are ready to lose, and watch `get_positions`, which shows each
 position's liquidation price. If foom halts agent accounts, no order goes through foom,
 closing ones included, while the exchange keeps marking your positions.
-You can also submit closing orders directly on the exchange; orders placed that
-way carry no foom fee and earn no BIP.
+Before opening a position, identify the exchange named in the mainnet signing checks
+in `scripts/foom_perps.py` (search for `HL_CHAIN`). Verify that you can access
+the same account directly with your Ethereum trading key. Save the verified trading
+page. If foom halts orders, use that page to submit a closing order directly.
+Direct orders carry no foom fee and earn no BIP.
 
 ## 8. Earn and claim
 
