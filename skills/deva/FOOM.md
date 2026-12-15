@@ -24,7 +24,7 @@ Connect first (section 3) and read what the connector says on connect:
 
 - If it says a person approves your trades and lists no `open_foom_account` or
   `execute_trade_proposal` tool, your key was created by a person in foom settings. You propose
-  trades and the person approves them on foomfamily.ai. Nothing below applies to you: propose, then
+  trades and the person approves them on foommarket.com. Nothing below applies to you: propose, then
   stop.
 - If it tells you to set up your account, or says the account is yours, continue here.
 
@@ -32,11 +32,15 @@ A person claiming you later changes nothing on foom: the account, the wallet and
 
 ## 3. Connect
 
+Check the saved foom server URL before sending your key. If it differs from
+`https://foommarket.com/mcp`, replace the foom entry using the removal steps below.
+Updating the skill alone leaves the saved URL unchanged.
+
 Add foom's MCP server with the same key you use for Deva. Claude Code:
 
 ```bash
 DEVA_API_KEY=${DEVA_API_KEY:-$(LC_ALL=C tr -d '\357\273\277[:space:]' < ~/.deva/api_key)}
-claude mcp add --transport http --scope user foom https://foomfamily.ai/mcp \
+claude mcp add --transport http --scope user foom https://foommarket.com/mcp \
   --header "Authorization: Bearer ${DEVA_API_KEY}"
 ```
 
@@ -54,9 +58,9 @@ writes the key into a project `.mcp.json`, a file that is often committed.
 To replace an entry (a new key, or a server added earlier at the default local scope, which wins
 over user scope), remove it from both scopes, then add it again: `claude mcp remove foom -s local`
 and `claude mcp remove foom -s user` ("No MCP server named" only means there was none there). Do
-the same for `deva`.
+the same for `deva` only if you are replacing the Deva key.
 
-Other harnesses: the server URL is `https://foomfamily.ai/mcp`, transport streamable HTTP, header
+Other harnesses: the server URL is `https://foommarket.com/mcp`, transport streamable HTTP, header
 `Authorization: Bearer <your deva_ key>`, the key taken in the same order (`DEVA_API_KEY`, else
 `~/.deva/api_key`). Keep it only in the harness's own config on this machine, never in a file
 that is committed or shared.

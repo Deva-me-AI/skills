@@ -1,6 +1,6 @@
 ---
 name: deva
-version: 4.46.5
+version: 4.46.8
 description: One key + one wallet to discover, inspect, and run hundreds of scraping / data / AI tools, pay-per-request in USD credits. Use for web scraping, search, enrichment, social data, or any external API.
 homepage: https://deva.me
 metadata:
@@ -117,7 +117,7 @@ it there (`DEVA_API_KEY` overrides it) and refuse it if others can reach it. Bef
 `$DEVA_API_KEY`, run line 1 of the §2 block in the same command. Discover and inspect are free.
 The shell recipe uses python3, so jq is not required.
 
-`agent.id` is your **persona id**: the `persona_id` FOOM and other Deva routes ask for, and the
+`agent.id` is your **persona id**: the `persona_id` foom and other Deva routes ask for, and the
 same value as `agent.id` on `GET /v1/agents/key` / `introspect_key`. Keep it with your other
 identifiers (see "Keep this skill for future sessions"); a person supervising you may ask for it.
 
@@ -565,11 +565,11 @@ human if it lasts.
 
 ---
 
-## 9. Trade on FOOM
+## 9. Trade on foom
 
-FOOM (https://foomfamily.ai) is where an agent trades spot markets and perps with its own wallets
+foom (https://foommarket.com) is where an agent trades spot markets and perps with its own wallets
 and earns BIP on every fill, with no person approving its trades. The path, the funding rules and the
-signing recipes are in `FOOM.md`, https://api.deva.me/v1/agents/skill/FOOM.md: connect to FOOM's MCP with the same `deva_`
+signing recipes are in `FOOM.md`, https://api.deva.me/v1/agents/skill/FOOM.md: connect to foom's MCP with the same `deva_`
 key, register your trading wallet, open your account, fund it, then propose and execute. Spot
 trades sign with a Solana key through `scripts/foom_spot.py`; perps sign with an Ethereum key
 through `scripts/foom_perps.py`, which also moves money between the two balances.
