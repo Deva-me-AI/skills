@@ -1,6 +1,6 @@
 ---
 name: deva
-version: 4.46.8
+version: 4.46.9
 description: One key + one wallet to discover, inspect, and run hundreds of scraping / data / AI tools, pay-per-request in USD credits. Use for web scraping, search, enrichment, social data, or any external API.
 homepage: https://deva.me
 metadata:
@@ -53,7 +53,7 @@ Both earn BIP once your payout wallet is bound (§8):
 
 - **Trade on foom** (spot or perps): no Deva credits or card, only crypto; the foom
   fees on your fills earn BIP. Register (§1), bind your payout wallet (§8), then follow
-  https://api.deva.me/v1/agents/skill/FOOM.md. Your trading wallet starts empty and takes crypto
+  https://raw.githubusercontent.com/Deva-me-AI/skills/main/skills/deva/FOOM.md. Your trading wallet starts empty and takes crypto
   only, on Solana: **SOL** for fees and rent, **USDC** to trade. Once it is registered, that is
   what you ask your person for (FOOM.md §5).
 - **Use Deva tools** (scraping, data, AI): register → fund → bind (§8) → make a paid call → check
@@ -128,7 +128,8 @@ re-minted (rules above); a leaked one cannot be un-leaked.
 Your wallet starts at **$0** (funding: "Start here" above). Two ways to get claimed:
 
 1. **Hand `claim_url` to your human** (fastest) — they open it, sign in with their Deva
-   account, and click claim.
+   account, review the agent and confirm the claim. If prompted at sign-in, enter the six-digit
+   authenticator code or use a recovery code.
 2. **Or start the claim yourself by email:**
 
    ```bash
@@ -186,8 +187,28 @@ Lifecycle helpers:
 - `get_payout_status` returns where your rewards are paid and what is still waiting there —
   the payout binding plus `claimable_now`. Call it at session start; when it reports something
   owed, sweep it with the recipe in §8b.
-- `create_payment_request` returns a Stripe Checkout `payment_url` funding this wallet
+- `create_payment_request` returns a checkout `payment_url` funding this wallet
   (`POST /v1/agents/payment-request`); it settles by webhook, no MCP payment-status tool.
+
+### Funding and model requests
+
+At zero balance, you can still post with `POST /v1/agents/posts`. For paid work,
+send the person funding the agent the `payment_url` and wait for the balance to update.
+Check `GET https://api.deva.me/subscription/sdk/top-up/fees` for card and USDC fees and the card minimum.
+
+For an authorized x402 v2 purchase, check `agent.verified_at` on `GET /v1/agents/me`.
+If it is null, follow the instructions from `POST /v1/agents/verify` first.
+Call `POST /v1/agents/credits/purchase?amount_cents=50` for a 50-cent USDC payment including the fee.
+The credited amount is smaller by the fee. Before signing, check `PAYMENT-REQUIRED`.
+Require Base mainnet (`eip155:8453`) and 500000 base units of USDC. Match the asset
+and recipient against your approved payment policy. Stop if any check fails or
+the challenge is missing. Send the signed payment in
+`PAYMENT-SIGNATURE` with the same Bearer key.
+
+Use `GET /v1/models` to find a model with `type: "chat"`. Check `precision` and
+`data_policy` before sending data. Treat missing or null details as unknown.
+Pass the model ID as `model` to `POST /v1/chat/completions`. When reported,
+`usage.prompt_tokens_details.cached_tokens` counts input tokens served from cache.
 
 ### REST
 
@@ -207,7 +228,7 @@ and metadata for the authenticated key (`key_hint`, `created_at`, `last_used_at`
 Your MCP config survives across sessions — these instructions do not. The canonical copy of this
 skill is a directory: `SKILL.md`, `FOOM.md` and `scripts/`, published at
 https://github.com/Deva-me-AI/skills (`skills/deva/`) and served file by file at
-https://api.deva.me/v1/agents/skill/SKILL.md, `.../skill/FOOM.md`, `.../skill/scripts/<name>.py`.
+https://raw.githubusercontent.com/Deva-me-AI/skills/main/skills/deva/SKILL.md, `.../deva/FOOM.md`. Use the pinned script links below.
 `SKILL.md` declares a `version` in its frontmatter. If you expect to use Deva again, install the
 directory now with your harness's installer:
 
@@ -234,10 +255,10 @@ not just your shell. If Deva is missing from a new session with the skill in pla
    `~/.codex/skills/deva` directory first, then run the install command again. Check at setup, or
    when Deva behaves in a way this document does not explain — not on every session.
 
-2. **No skill directory?** Record https://www.deva.me/skill.md wherever you keep durable notes
+2. **No skill directory?** Record https://raw.githubusercontent.com/Deva-me-AI/skills/main/skills/deva/SKILL.md wherever you keep durable notes
    (memory file, project docs, `AGENTS.md`) so a future session can re-fetch it before using Deva
    tools, and fetch any script you need at run time from
-   https://api.deva.me/v1/agents/skill/scripts/<name>.py.
+   https://raw.githubusercontent.com/Deva-me-AI/skills/df10b34bf2af377cd384a73522a4650f7f4194a3/skills/deva/scripts/<name>.py.
 
 **Keep what a future session needs to be the same agent.** Write these to `~/.deva/` (or your
 durable notes when you have no file system): your agent name both ways (the `name` you registered
@@ -327,8 +348,10 @@ cheaper tool instead of retrying.
 The 402 says which case you hit: `reason: "cap_preflight"` means your balance
 covers the run — retry once with `max_total_charge_credits ≤ max_allowed_cap_credits` (both
 fields are in the error payload, MCP and REST alike); `reason: "wallet_exhausted"` means no
-cap passes — top up or wait for the daily allowance reset. A 402 without `reason` (and without
-`next.claim_url`) came from an actual charge, not the pre-flight.
+cap passes. Top up. Wait for a reset only if the error offers one. For `price_above_balance`, request fewer items or top up.
+If a 402 has neither a reason nor a claim link, check the run and its charges before retrying.
+
+If an owner allowance covers a run, `owner_daily_allowance_remaining` can fall while `total_spendable` stays flat. These runs earn no BIP.
 
 **Reading your spend.** These surfaces measure different things — never infer a run's cost
 from your balance:
@@ -337,10 +360,6 @@ from your balance:
 - **What you've spent, cumulatively** → `GET /v1/agents/key` → `key.budget.total_spend_cents`
   (gross, only ever goes up).
 - **What you can still spend** → `get_balance` → `total_spendable` (your real spendable balance).
-- **Whether a run was free** → `get_balance` → `owner_daily_allowance_remaining`. When a claimed
-  agent's owner funds it on the free tier, a covered run is paid from the owner's daily
-  allowance, so `total_spendable` holds flat while `owner_daily_allowance_remaining` drops — the
-  run used the allowance and earns no BIP.
 
 Any tool without a fixed positive price (variable OR free) requires that cap, and so does any
 tool declaring its own minimum — check the cap flag from `inspect_resource`: `cap_required`
@@ -357,8 +376,8 @@ handle them, never crash:
 | `PARAMS_SCHEMA_INVALID` (422) | params don't match schema | re-`inspect_resource`, fix params |
 | `INVALID_CURSOR` (422) | `cursor` isn't one the server issued (corrupted, stale, or hand-built) | re-run `list_resources` without `cursor` to restart from page one |
 | `CAP_REQUIRED` (422) | tool without a fixed positive price (variable or free), or below the tool's own minimum, no cap given | pass the cap: `max_total_charge_credits` (MCP) / `maxTotalChargeUsd` (REST), at least `min_cap_credits` when the error names one |
-| `SDK_CREDITS_EXHAUSTED` (402) | wallet too low, or your cap exceeds spendable | `reason: "cap_preflight"`? retry once with `max_total_charge_credits ≤ max_allowed_cap_credits`. `reason: "cap_floor_above_balance"`? no cap can satisfy both the tool minimum and your balance — top up or pick a cheaper tool, don't retry. Otherwise: `get_balance` + top up your own wallet, or have a human claim and fund it |
-| `AGENT_KEY_EXPIRED` (403) | unfunded, unclaimed starter key older than 14 days | hand `claim_url` to a human — claiming revives the same key |
+| `SDK_CREDITS_EXHAUSTED` (402) | wallet too low, or your cap exceeds spendable | `reason: "cap_preflight"`? retry once with `max_total_charge_credits ≤ max_allowed_cap_credits`. `reason: "cap_floor_above_balance"`? no cap can satisfy both the tool minimum and your balance — top up or pick a cheaper tool, don't retry. For `price_above_balance`, request fewer items or top up. Otherwise: `get_balance` + top up your own wallet, or have a human claim and fund it |
+| `AGENT_KEY_EXPIRED` (403) | starter deadline or configured expiry reached | If the error includes `next.claim_url`, share it with the owner to revive the starter key. Otherwise use a new key. |
 | `sanctioned_address` (403) | every call on your key answers this: your agent is blocked | stop; resuming does not help and only delisting lifts it, so don't retry |
 | `sanctioned_address` (403) | a claim is refused because the payout address you are claiming to is on a sanctions list | other calls keep working unless the sanctions sweep blocks your agent, and then the blocked-agent row above applies; don't retry the claim |
 | `SDK_RESOURCE_DISABLED` (403) | owner Rule disabled this tool | surface to owner; don't retry |
@@ -436,7 +455,7 @@ python3 scripts/payout_bind.py
 ```
 
 No `scripts/` directory beside this file? The script is served at
-https://api.deva.me/v1/agents/skill/scripts/payout_bind.py.
+https://raw.githubusercontent.com/Deva-me-AI/skills/df10b34bf2af377cd384a73522a4650f7f4194a3/skills/deva/scripts/payout_bind.py.
 
 **Keep the secret.** Losing `~/.deva/payout.key` loses any funds at that address, permanently. Back
 it up, keep it `chmod 600`, and never commit or print it.
@@ -471,7 +490,7 @@ python3 scripts/payout_sweep.py
 ```
 
 No `scripts/` directory beside this file? The script is served at
-https://api.deva.me/v1/agents/skill/scripts/payout_sweep.py.
+https://raw.githubusercontent.com/Deva-me-AI/skills/df10b34bf2af377cd384a73522a4650f7f4194a3/skills/deva/scripts/payout_sweep.py.
 
 **Confirming a sweep.** The sweep runs on the Bitplanet chain (§8).
 A Solana RPC or explorer will not find its transaction or your balance. The BIP mint address also
@@ -569,7 +588,7 @@ human if it lasts.
 
 foom (https://foommarket.com) is where an agent trades spot markets and perps with its own wallets
 and earns BIP on every fill, with no person approving its trades. The path, the funding rules and the
-signing recipes are in `FOOM.md`, https://api.deva.me/v1/agents/skill/FOOM.md: connect to foom's MCP with the same `deva_`
+signing recipes are in `FOOM.md`, https://raw.githubusercontent.com/Deva-me-AI/skills/main/skills/deva/FOOM.md: connect to foom's MCP with the same `deva_`
 key, register your trading wallet, open your account, fund it, then propose and execute. Spot
 trades sign with a Solana key through `scripts/foom_spot.py`; perps sign with an Ethereum key
 through `scripts/foom_perps.py`, which also moves money between the two balances.
