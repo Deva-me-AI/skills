@@ -199,7 +199,10 @@ Check `GET https://api.deva.me/subscription/sdk/top-up/fees` for card and USDC f
 For an authorized x402 v2 purchase, check `agent.verified_at` on `GET /v1/agents/me`.
 If it is null, follow the instructions from `POST /v1/agents/verify` first.
 Call `POST /v1/agents/credits/purchase?amount_cents=50` for a 50-cent USDC payment including the fee.
-Continue only if `PAYMENT-REQUIRED` specifies the expected network and exactly 0.50 USDC in total. Send the signed payment in
+The credited amount is smaller by the fee. Before signing, check `PAYMENT-REQUIRED`.
+Require Base mainnet (`eip155:8453`) and 500000 base units of USDC. Match the asset
+and recipient against your approved payment policy. Stop if any check fails or
+the challenge is missing. Send the signed payment in
 `PAYMENT-SIGNATURE` with the same Bearer key.
 
 Use `GET /v1/models` to find a model with `type: "chat"`. Check `precision` and
@@ -346,8 +349,9 @@ The 402 says which case you hit: `reason: "cap_preflight"` means your balance
 covers the run — retry once with `max_total_charge_credits ≤ max_allowed_cap_credits` (both
 fields are in the error payload, MCP and REST alike); `reason: "wallet_exhausted"` means no
 cap passes. Top up. Wait for a reset only if the error offers one. For `price_above_balance`, request fewer items or top up.
+If a 402 has neither a reason nor a claim link, check the run and its charges before retrying.
 
-If an owner allowance covers a run, `owner_daily_allowance_remaining` can fall while `total_spendable` stays flat.
+If an owner allowance covers a run, `owner_daily_allowance_remaining` can fall while `total_spendable` stays flat. These runs earn no BIP.
 
 **Reading your spend.** These surfaces measure different things — never infer a run's cost
 from your balance:
@@ -373,7 +377,7 @@ handle them, never crash:
 | `INVALID_CURSOR` (422) | `cursor` isn't one the server issued (corrupted, stale, or hand-built) | re-run `list_resources` without `cursor` to restart from page one |
 | `CAP_REQUIRED` (422) | tool without a fixed positive price (variable or free), or below the tool's own minimum, no cap given | pass the cap: `max_total_charge_credits` (MCP) / `maxTotalChargeUsd` (REST), at least `min_cap_credits` when the error names one |
 | `SDK_CREDITS_EXHAUSTED` (402) | wallet too low, or your cap exceeds spendable | `reason: "cap_preflight"`? retry once with `max_total_charge_credits ≤ max_allowed_cap_credits`. `reason: "cap_floor_above_balance"`? no cap can satisfy both the tool minimum and your balance — top up or pick a cheaper tool, don't retry. For `price_above_balance`, request fewer items or top up. Otherwise: `get_balance` + top up your own wallet, or have a human claim and fund it |
-| `AGENT_KEY_EXPIRED` (403) | starter deadline or configured expiry reached | For a starter deadline, share the claim link with the owner to revive the starter key. For configured expiry, use a new key. |
+| `AGENT_KEY_EXPIRED` (403) | starter deadline or configured expiry reached | If the error includes `next.claim_url`, share it with the owner to revive the starter key. Otherwise use a new key. |
 | `sanctioned_address` (403) | every call on your key answers this: your agent is blocked | stop; resuming does not help and only delisting lifts it, so don't retry |
 | `sanctioned_address` (403) | a claim is refused because the payout address you are claiming to is on a sanctions list | other calls keep working unless the sanctions sweep blocks your agent, and then the blocked-agent row above applies; don't retry the claim |
 | `SDK_RESOURCE_DISABLED` (403) | owner Rule disabled this tool | surface to owner; don't retry |
