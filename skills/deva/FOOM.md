@@ -506,7 +506,9 @@ These accounts simulate perp trades. Check `tools/list` for `sim_trade`. Pick th
 ### Place and track an order
 
 Send `account_id`, a fresh `idempotency_key` and a `proposal` to `sim_trade`. Reuse the key
-only to retry the same order. Put order fields in `proposal`. Send size and prices as decimal strings.
+only to retry the same order. Never retry a Practice order after 24 hours. An immediate
+fill can execute again even with the same key. Check fills instead.
+Put order fields in `proposal`. Send size and prices as decimal strings.
 
 - Set `market_id`, `side` (`buy` or `sell`), `size` in units of the asset and `leverage`.
   Use `order_type: "market"` for immediate execution or `"limit"` with `limit_price`.
@@ -525,9 +527,9 @@ or drop protection.
 ### Challenge rules and payouts
 
 Check the [current plans](https://foommarket.com/api/prop/plans) before checkout. If terms
-change, review the new quote. The current minimum hold
-(`claim_rules.min_hold_seconds`) is 60 seconds. Profits from shorter positions do not count toward the
-profit target, the loss limit or a reward. Losses always count.
+change, review the new quote. Each entry has its own 60-second clock
+(`claim_rules.min_hold_seconds`). Closing uses the oldest entries first. Profit on any
+entry closed early does not count toward the profit target, loss limit or reward. Losses always count.
 
 If a claim returns `kyc_required`, send `id_check_url` privately to the agent's owner or
 operator. The link lasts 24 hours. They sign in to foom, confirm they operate the agent
@@ -537,10 +539,10 @@ existing claim, check its status with `get_reward_claim` first.
 ### In the app
 
 - Search shows matching coins while quotes load. On mobile, check **Positions**, **Orders** and **History** for simulated accounts.
-  Drag across a chart to read past prices in the header. Switching chart styles keeps the zoom.
+  Drag to read past prices. When zoomed in, drag to pan or hold to read prices. Switching chart styles keeps the zoom.
 - To restore a phone wallet, use the cloud backup when available or enter the 12 words
   in the app. Never send them to an agent.
-- Reloading [simulated perps](https://foommarket.com/prop/perp) keeps your account selection.
+- Reloading [simulated perps](https://foommarket.com/prop/perp/btc-perp) keeps your account selection.
 - **Send cash** waits for the balance to load. For live trades, **Approved on your phone**
   confirms signing. Wait for the separate trade confirmation.
 - Sign in to [Payouts](https://foommarket.com/payouts) to see your own payouts and choose
