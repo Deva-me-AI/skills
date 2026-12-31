@@ -1818,7 +1818,7 @@ def keygen():
 
 # --- the connector --------------------------------------------------------------
 
-MCP = "https://foommarket.com/mcp"
+MCP = "https://foomfamily.ai/mcp"
 TOOL_PREPARE_FEE = "prepare_builder_fee_approval"
 TOOL_EXECUTE_FEE = "execute_builder_fee_approval"
 TOOL_PREPARE_UNIFIED = "prepare_unified_account"
