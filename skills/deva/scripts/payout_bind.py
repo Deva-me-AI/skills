@@ -155,7 +155,12 @@ def b58(raw):
     return "1" * (len(raw) - len(raw.lstrip(b"\x00"))) + out
 
 
-def call(method, path, body=None):
+def call(method, path, body=None, on_error=None):
+    """Return the decoded JSON object, or stop with guidance.
+
+    ``on_error(status, body_text)`` is asked first about an HTTP error status;
+    it may stop with its own message.
+    """
     req = urllib.request.Request(
         API + path,
         method=method,
@@ -173,14 +178,18 @@ def call(method, path, body=None):
             payload = r.read()
     except urllib.error.HTTPError as e:
         try:
-            detail = (e.read() or b"").decode("utf-8", "replace")[:300]
+            detail = (e.read(65536) or b"").decode("utf-8", "replace")
         except Exception:
             detail = "(error body unreadable)"
+        if on_error is not None:
+            # The whole body: a refusal code or field past a display cut must
+            # still be found.
+            on_error(e.code, detail)
         raise SystemExit(
             "ERROR: %s %s -> HTTP %s. %s\n"
             "403 with missing_scopes means your key lacks KEY:MANAGE - tell your "
             "human. A consumed or expired challenge needs a fresh one before you "
-            "retry." % (method, path, e.code, detail)
+            "retry." % (method, path, e.code, detail[:300])
         )
     except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
         raise SystemExit(
@@ -224,6 +233,29 @@ def load_seed():
     return seed if len(seed) == 32 else None
 
 
+def harden_key_dir(required=True):
+    """Create the key's directory if needed and make it owner-only.
+
+    ``required`` is False where nothing will be signed: a failure is then a
+    warning, not a stop.
+    """
+    d = os.path.dirname(SECRET_PATH)
+    try:
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        os.chmod(d, 0o700)
+    except OSError as e:
+        if not required:
+            print(
+                "WARNING: could not make %s owner-only (%s). Your payout key is "
+                "in it - fix its permissions, or tell your human." % (d, e)
+            )
+            return
+        raise SystemExit(
+            "ERROR: cannot prepare %s (%s). Nothing was bound. Fix the permissions "
+            "or run somewhere writable - tell your human." % (d, e)
+        )
+
+
 def need(payload, key, what):
     """Read a required field, or stop with the script's own error style."""
     if not isinstance(payload, dict) or key not in payload:
@@ -232,6 +264,37 @@ def need(payload, key, what):
             "other than the Deva API may be answering. Tell your human." % (what, key)
         )
     return payload[key]
+
+
+def link_refused(status, detail):
+    """The link route's own refusals. It never replaces a linked wallet."""
+    if status == 409 and "payout_already_linked" in detail:
+        linked = ""
+        try:
+            body = json.loads(detail)
+            entry = body[0] if isinstance(body, list) and body else body
+            linked = str(entry.get("linked_pubkey") or "")
+        except (ValueError, AttributeError, TypeError):
+            pass
+        raise SystemExit(
+            "ERROR: another payout wallet%s was linked to this agent in the "
+            "meantime. Nothing was changed. Do NOT rebind - tell your human."
+            % (" (%s)" % linked if linked else "")
+        )
+    if status == 409 and "payout_binding_changed" in detail:
+        raise SystemExit(
+            "ERROR: the payout binding changed during the link (your owner "
+            "removed or replaced it), so this wallet is not confirmed as "
+            "linked. Run this script again: it reads the binding first and "
+            "signs nothing if a wallet is linked."
+        )
+    if status == 404:
+        raise SystemExit(
+            "ERROR: the Deva API does not offer create-only linking here "
+            "(POST /v1/agents/payout/link answered 404). Nothing was bound. Do "
+            "NOT use the bind route instead - retry later, and tell your human "
+            "if it persists."
+        )
 
 
 def main():
@@ -250,33 +313,60 @@ def main():
         )
 
     state = call("GET", "/v1/agents/payout")
-    if state.get("earning"):
-        bound = need(state, "payout_pubkey", "the payout status endpoint")
-        print("Already bound to %s - nothing to do." % bound)
-        local = load_seed()
-        if local is None:
-            print(
-                "WARNING: no usable secret at %s. Do NOT rebind automatically - "
-                "tell your human." % SECRET_PATH
-            )
-        elif b58(pubkey(local)) != bound:
-            print(
-                "WARNING: %s holds a different key than the bound address, so "
-                "you cannot spend what %s receives. Do NOT rebind automatically "
-                "- tell your human." % (SECRET_PATH, bound)
-            )
-        return 0
-
-    d = os.path.dirname(SECRET_PATH)
-    try:
-        os.makedirs(d, mode=0o700, exist_ok=True)
-        os.chmod(d, 0o700)
-    except OSError as e:
+    # The field must be there: a status without it says nothing about whether
+    # a wallet is linked, so nothing is created or signed on it.
+    bound = need(state, "payout_pubkey", "the payout status endpoint")
+    if bound is not None and not (isinstance(bound, str) and bound):
         raise SystemExit(
-            "ERROR: cannot prepare %s (%s). Nothing was bound. Fix the permissions "
-            "or run somewhere writable - tell your human." % (d, e)
+            "ERROR: unrecognised payout_pubkey %r from the payout status "
+            "endpoint. Nothing was signed - tell your human." % (bound,)
         )
+    if bound is None and state.get("earning") is True:
+        raise SystemExit(
+            "ERROR: the payout status says earning but names no wallet. Nothing "
+            "was signed or changed - retry later, and tell your human if it "
+            "persists."
+        )
+    if bound:
+        # Some address is already linked (by you, your owner or the server),
+        # earning or not. This recipe never replaces it, so it signs nothing.
+        bound = str(bound)
+        earning = state.get("earning") is True
+        local = load_seed()
+        if local is not None:
+            # A spending key is on this machine: keep its directory owner-only
+            # even though nothing is signed; a failure here only warns.
+            harden_key_dir(required=False)
+        if local is not None and b58(pubkey(local)) == bound:
+            print("Already linked to %s - nothing to do." % bound)
+            if not earning:
+                print(
+                    "NOTE: it is linked but not earning right now (wallet_status: "
+                    "%s). Do NOT rebind - tell your human." % state.get("wallet_status")
+                )
+            return 0
+        if earning:
+            print("Already bound to %s - nothing to do." % bound)
+            if local is None:
+                print(
+                    "WARNING: no usable secret at %s. Do NOT rebind automatically - "
+                    "tell your human." % SECRET_PATH
+                )
+            else:
+                print(
+                    "WARNING: %s holds a different key than the bound address, so "
+                    "you cannot spend what %s receives. Do NOT rebind automatically "
+                    "- tell your human." % (SECRET_PATH, bound)
+                )
+            return 0
+        print(
+            "ERROR: %s is already linked as this agent's payout wallet (not earning "
+            "right now), and this machine does not hold its key. Nothing was "
+            "signed or changed. Do NOT rebind - tell your human." % bound
+        )
+        return 1
 
+    harden_key_dir()
     seed = load_seed()
     if seed is None and os.path.exists(SECRET_PATH):
         raise SystemExit(
@@ -326,15 +416,18 @@ def main():
     )
     sig = b58(sign(seed, msg.encode()))
     res = call(
-        "POST", "/v1/agents/payout/bind", {"payout_pubkey": pub, "signature": sig}
+        "POST",
+        "/v1/agents/payout/link",
+        {"payout_pubkey": pub, "signature": sig},
+        on_error=link_refused,
     )
-    confirmed = need(res, "payout_pubkey", "the bind endpoint")
+    confirmed = need(res, "payout_pubkey", "the link endpoint")
     if confirmed != pub:
         raise SystemExit(
             "ERROR: the server reports %s as bound but this machine holds the key "
             "for %s. Do NOT rebind - tell your human." % (confirmed, pub)
         )
-    print("Payout wallet bound: %s" % confirmed)
+    print("Payout wallet linked: %s" % confirmed)
     print(
         "Secret: %s - BACK THIS UP. Losing it loses any funds at that address, "
         "permanently." % SECRET_PATH

@@ -42,7 +42,6 @@ BIP_DECIMALS = 9
 # is filled in when Deva serves this script (SKILL.md); a copy where it is still
 # the placeholder below refuses to run rather than guess.
 EMISSION_PROGRAM = "9NTKiwXZZNw62mNW2HMwHEqAYBXjFstqXb3rctmjNDaW"
-COMPUTE_BUDGET_PROGRAM = "ComputeBudget111111111111111111111111111111"
 ASSOCIATED_TOKEN_PROGRAM = (
     "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"  # pragma: allowlist secret
 )
@@ -283,9 +282,10 @@ def claim_in_message(raw, lane, mine):
       accounts) and must claim exactly once, on this lane's instruction;
     - the associated-token program may only create a token account, paid for
       by someone other than this key;
-    - the compute-budget program may set limits and prices (the fee payer pays);
-    - nothing else -- a token transfer, an approval, a call into a program this
-      script does not know -- is signed, whatever else the message carries.
+    - nothing else -- a compute-budget setting, a token transfer, an approval,
+      a call into a program this script does not know -- is signed, whatever
+      else the message carries (the relayer adds no compute-budget
+      instruction, and ``inspect_claim`` then checks the whole message).
 
     The claim itself can only pay this key's own token account (the program
     constrains it), so what is left to check is its numbers:
@@ -297,8 +297,6 @@ def claim_in_message(raw, lane, mine):
     discriminator, size = CLAIM_LAYOUT[lane]
     claims = []
     for program, accounts, data in instructions:
-        if program == COMPUTE_BUDGET_PROGRAM:
-            continue
         if program == ASSOCIATED_TOKEN_PROGRAM:
             if data not in ASSOCIATED_TOKEN_CREATE:
                 raise ValueError("a token-account instruction that is not a creation")
@@ -321,6 +319,382 @@ def claim_in_message(raw, lane, mine):
     if len(claims) != 1:
         raise ValueError("%d claim instructions, not one" % len(claims))
     return claims[0]
+
+
+# --- whole-message inspection: every account of the claim, by position -------
+# The relayer builds one of two legacy messages. This checks the bytes against
+# that shape exactly, so nothing but this claim, paying this key, is signed.
+SYSTEM_PROGRAM = "11111111111111111111111111111111"
+TOKEN_2022_PROGRAM = (
+    "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"  # pragma: allowlist secret
+)
+# The chain's cap on the relay fee (0.0035 BIP). This script makes no chain
+# read, so the cap is pinned here: a higher fee is refused, never signed.
+MAX_CLAIM_FEE = 3500000
+MAX_PROOF_SIBLINGS = 28
+# A Solana transaction is at most 1232 bytes: the message plus a one-byte
+# signature count and two 64-byte signatures. A longer one can never land.
+MAX_TRANSACTION_BYTES = 1232
+U64_MAX = 2**64 - 1
+
+
+class ClaimMessageError(ValueError):
+    """The prepared message is not exactly the claim this sweep expects."""
+
+
+def _bad(reason):
+    raise ClaimMessageError(reason)
+
+
+def b58decode(text):
+    """A base58 address as its 32 bytes, or ClaimMessageError."""
+    if not isinstance(text, str) or not text:
+        _bad("an address that is not base58 text")
+    n = 0
+    for ch in text:
+        digit = _ALPH.find(ch)
+        if digit < 0:
+            _bad("an address that is not base58")
+        n = n * 58 + digit
+    body = n.to_bytes((n.bit_length() + 7) // 8, "big") if n else b""
+    raw = b"\x00" * (len(text) - len(text.lstrip("1"))) + body
+    if len(raw) != 32:
+        _bad("an address that is not 32 bytes")
+    return raw
+
+
+def _on_curve(raw):
+    """Whether 32 bytes decompress to an ed25519 point (the chain's rule)."""
+    y = (int.from_bytes(raw, "little") & ((1 << 255) - 1)) % _p
+    u = (y * y - 1) % _p
+    v = (_d * y * y + 1) % _p
+    x2 = u * pow(v, _p - 2, _p) % _p
+    x = pow(x2, (_p + 3) // 8, _p)
+    return (x * x - x2) % _p == 0 or (x * x + x2) % _p == 0
+
+
+def find_program_address(seeds, program):
+    """The program-derived address for ``seeds`` under ``program`` (32 bytes)."""
+    for bump in range(255, -1, -1):
+        h = hashlib.sha256(
+            b"".join(seeds) + bytes([bump]) + program + b"ProgramDerivedAddress"
+        ).digest()
+        if not _on_curve(h):
+            return h
+    _bad("no program address for these seeds")
+
+
+def associated_token_address(owner, mint):
+    """The associated Token-2022 account of ``owner`` for ``mint``."""
+    return find_program_address(
+        [owner, b58decode(TOKEN_2022_PROGRAM), mint],
+        b58decode(ASSOCIATED_TOKEN_PROGRAM),
+    )
+
+
+def _read_message(raw):
+    """Header, account keys, blockhash and instructions of a legacy message.
+
+    Strict: legacy only, canonical lengths, no duplicate account, every index
+    in range, nothing after the last instruction.
+    """
+    at = [0]
+
+    def u8():
+        if at[0] >= len(raw):
+            _bad("a message that ends early")
+        b = raw[at[0]]
+        at[0] += 1
+        return b
+
+    def take(n):
+        if at[0] + n > len(raw):
+            _bad("a message that ends early")
+        out = bytes(raw[at[0] : at[0] + n])
+        at[0] += n
+        return out
+
+    def shortvec():
+        value = 0
+        for k in range(3):
+            b = u8()
+            value |= (b & 0x7F) << (7 * k)
+            if not b & 0x80:
+                if k > 0 and b == 0:
+                    _bad("a non-canonical length")
+                return value
+        _bad("a length that is too long")
+
+    if not raw:
+        _bad("an empty message")
+    if raw[0] & 0x80:
+        _bad("a versioned message (only legacy messages are signed)")
+    signers, ro_signed, ro_unsigned = u8(), u8(), u8()
+    count = shortvec()
+    if count > 128:
+        _bad("too many accounts")
+    keys = [take(32) for _ in range(count)]
+    if (
+        signers < 1
+        or signers > count
+        or ro_signed >= signers
+        or ro_unsigned > count - signers
+    ):
+        _bad("an invalid message header")
+    if len(set(keys)) != len(keys):
+        _bad("a duplicate account")
+    blockhash = take(32)
+    total = shortvec()
+    if total > 32:
+        _bad("too many instructions")
+    instructions = []
+    for _ in range(total):
+        program_index = u8()
+        if program_index >= count:
+            _bad("an instruction for an unknown program")
+        accounts = []
+        for _ in range(shortvec()):
+            index = u8()
+            if index >= count:
+                _bad("an instruction naming an unknown account")
+            accounts.append(index)
+        data = take(shortvec())
+        instructions.append((keys[program_index], accounts, data))
+    if at[0] != len(raw):
+        _bad("bytes after the last instruction")
+    return (signers, ro_signed, ro_unsigned), keys, blockhash, instructions
+
+
+def _u64(value, name):
+    if isinstance(value, bool):
+        _bad("%s is not a whole number" % name)
+    try:
+        n = int(str(value))
+    except (TypeError, ValueError):
+        _bad("%s is not a whole number" % name)
+    if n < 0 or n > U64_MAX:
+        _bad("%s is out of range" % name)
+    return n
+
+
+def inspect_claim(raw, expected):
+    """Check, offline, that ``raw`` is exactly the expected claim; else raise.
+
+    ``expected`` holds ``claimant``, ``lane``, ``epochId``,
+    ``cumulativeAmount``, ``claimedTotal``, ``maxFee``, ``fee`` (fee lane
+    only, zero included) and optionally ``mint``, ``vault`` and
+    ``proofStager``. With no ``mint`` / ``vault`` they are read from the
+    claim's own positions 4 and 5: the program accepts only its configured
+    mint and vault there, so the claim cannot pay out of anything else.
+
+    Returns the decoded claim (addresses as base58).
+    """
+    lane = expected.get("lane")
+    if lane not in SWEEP_LANES:
+        _bad("an expected lane that is not a sweep lane")
+    fee_lane = lane == FEE_LANE
+    claimant = b58decode(expected.get("claimant"))
+    epoch_id = _u64(expected.get("epochId"), "the epoch")
+    cumulative = _u64(expected.get("cumulativeAmount"), "the cumulative amount")
+    claimed_total = _u64(expected.get("claimedTotal"), "the claimed total")
+    max_fee = _u64(expected.get("maxFee"), "the maximum fee")
+    fee_expected = expected.get("fee")
+    if fee_lane and fee_expected is None:
+        _bad("no expected fee on the fee lane")
+    if not fee_lane and fee_expected is not None:
+        _bad("an expected fee on the cumulative lane")
+    if fee_expected is not None:
+        fee_expected = _u64(fee_expected, "the fee")
+    stager = expected.get("proofStager")
+    stager = None if stager is None else b58decode(stager)
+
+    if len(raw) + 1 + 64 * 2 > MAX_TRANSACTION_BYTES:
+        _bad("a signed transaction larger than the 1232-byte limit")
+    header, keys, blockhash, ixs = _read_message(raw)
+    signers, ro_signed, ro_unsigned = header
+
+    def flags(index):
+        if index < signers:
+            return (True, index < signers - ro_signed)
+        return (False, index < len(keys) - ro_unsigned)
+
+    if signers != 2:
+        _bad("not exactly two signers")
+    fee_payer = keys[0]
+    if fee_payer == claimant:
+        _bad("this key paying the transaction fee")
+    if keys[1] != claimant:
+        _bad("a second signer that is not this key")
+    if stager is not None and fee_payer != stager:
+        _bad("a fee payer that is not the expected proof stager")
+
+    want_count = 3 if fee_lane else 1
+    if len(ixs) != want_count:
+        _bad("%d instructions where a %s claim has %d" % (len(ixs), lane, want_count))
+    claim_program, claim_accounts, claim_data = ixs[-1]
+    emission = b58decode(EMISSION_PROGRAM)
+    if claim_program != emission:
+        _bad("a claim not addressed to the emission registry")
+
+    def key_at(accounts, position):
+        if position >= len(accounts):
+            _bad("a missing account at position %d" % position)
+        return keys[accounts[position]]
+
+    mint = expected.get("mint")
+    vault = expected.get("vault")
+    mint = key_at(claim_accounts, 4) if mint is None else b58decode(mint)
+    vault = key_at(claim_accounts, 5) if vault is None else b58decode(vault)
+
+    token_program = b58decode(TOKEN_2022_PROGRAM)
+    system_program = b58decode(SYSTEM_PROGRAM)
+    ata_program = b58decode(ASSOCIATED_TOKEN_PROGRAM)
+    claimant_ata = associated_token_address(claimant, mint)
+    fee_payer_ata = associated_token_address(fee_payer, mint)
+    epoch_le = epoch_id.to_bytes(8, "little")
+    config = find_program_address([b"global_config"], emission)
+    epoch_root = find_program_address([b"epoch_root", epoch_le], emission)
+    progress = find_program_address([b"claim_progress", claimant], emission)
+    proof_buffer = find_program_address([b"proof_buffer", epoch_le, claimant], emission)
+
+    ro, rw, signer_rw = (False, False), (False, True), (True, True)
+    roles = [
+        (fee_payer, signer_rw, "fee payer"),
+        (claimant, signer_rw, "claimant"),
+        (config, rw, "config"),
+        (epoch_root, ro, "epoch root"),
+        (progress, rw, "claim progress"),
+        (proof_buffer, rw, "proof buffer"),
+        (mint, rw, "mint"),
+        (vault, rw, "vault"),
+        (claimant_ata, rw, "claimant token account"),
+        (token_program, ro, "token program"),
+        (system_program, ro, "system program"),
+        (emission, ro, "emission registry program"),
+    ]
+    if fee_lane:
+        roles.append((ata_program, ro, "associated token program"))
+        roles.append((fee_payer_ata, rw, "fee payer token account"))
+    # Every role is its own account: the mint and vault come from the message,
+    # so one of them must never stand in for another role (say, the vault for
+    # this key's token account).
+    role_keys = [key for key, _, _ in roles]
+    if len(set(role_keys)) != len(role_keys):
+        _bad("one account in two claim roles")
+    rent_slot = 12 if fee_lane else 11
+
+    layout = [
+        (config, "config"),
+        (epoch_root, "epoch root"),
+        (progress, "claim progress"),
+        (proof_buffer, "proof buffer"),
+        (mint, "mint"),
+        (vault, "vault"),
+        (claimant_ata, "claimant token account"),
+    ]
+    if fee_lane:
+        layout.append((fee_payer_ata, "fee payer token account"))
+    layout += [
+        (claimant, "claimant"),
+        (token_program, "token program"),
+        (system_program, "system program"),
+        (fee_payer, "fee payer"),
+    ]
+    if len(claim_accounts) not in (len(layout), len(layout) + 1):
+        _bad("a claim with %d accounts" % len(claim_accounts))
+    for position, (want, name) in enumerate(layout):
+        if key_at(claim_accounts, position) != want:
+            _bad("a %s that is not the expected address" % name)
+
+    rent_recipient = None
+    if len(claim_accounts) == rent_slot + 1:
+        rent_recipient = key_at(claim_accounts, rent_slot)
+        if rent_recipient not in (claimant, fee_payer):
+            if any(rent_recipient == key for key, _, _ in roles):
+                _bad("a rent recipient that is also another claim account")
+            if rent_recipient in (emission, ata_program):
+                _bad("a rent recipient that is a program")
+            roles.append((rent_recipient, rw, "rent recipient"))
+    claimant_slots = sum(1 for index in claim_accounts if keys[index] == claimant)
+    if claimant_slots != (2 if rent_recipient == claimant else 1):
+        _bad("this key appearing more than once in the claim")
+
+    for key, want, name in roles:
+        if key in keys and flags(keys.index(key)) != want:
+            _bad("the %s with the wrong permissions" % name)
+    known = [key for key, _, _ in roles]
+    for index, key in enumerate(keys):
+        if key not in known:
+            _bad("an account the claim does not use")
+        if index >= 2 and flags(index)[0]:
+            _bad("an unexpected signer")
+
+    discriminator, size = CLAIM_LAYOUT[lane]
+    if len(claim_data) != size:
+        _bad("claim data of %d bytes, not %d" % (len(claim_data), size))
+    if claim_data[:8] != discriminator:
+        _bad("a claim that names a different instruction")
+    got_epoch = int.from_bytes(claim_data[8:16], "little")
+    got_amount = int.from_bytes(claim_data[16:24], "little")
+    got_fee = int.from_bytes(claim_data[24:32], "little") if fee_lane else None
+    if got_epoch != epoch_id:
+        _bad("a claim for epoch %d, not %d" % (got_epoch, epoch_id))
+    if got_amount != cumulative:
+        _bad("a claim amount of %d, not %d" % (got_amount, cumulative))
+    if got_amount <= claimed_total:
+        _bad("a claim amount not above what was already claimed")
+    if got_fee is not None:
+        if got_fee != fee_expected:
+            _bad("a fee of %d, not the %d quoted" % (got_fee, fee_expected))
+        if got_fee > max_fee:
+            _bad("a fee above the maximum")
+        if got_fee >= got_amount - claimed_total:
+            _bad("a fee not below the amount paid out")
+
+    if fee_lane:
+        create_program, create_accounts, create_data = ixs[0]
+        if create_program != ata_program:
+            _bad("a first instruction that is not a token-account creation")
+        if create_data != b"\x01":
+            _bad("a token-account creation that is not the idempotent form")
+        want = [fee_payer, claimant_ata, claimant, mint, system_program, token_program]
+        if len(create_accounts) != len(want):
+            _bad("a token-account creation with the wrong accounts")
+        for position, key in enumerate(want):
+            if key_at(create_accounts, position) != key:
+                _bad("a token-account creation naming a different account")
+        store_program, store_accounts, sd = ixs[1]
+        if store_program != emission:
+            _bad("a second instruction not addressed to the emission registry")
+        store_want = [proof_buffer, fee_payer, system_program, config]
+        if len(store_accounts) != len(store_want):
+            _bad("a proof staging with the wrong accounts")
+        for position, key in enumerate(store_want):
+            if key_at(store_accounts, position) != key:
+                _bad("a proof staging naming a different account")
+        if len(sd) < 52 or sd[:8] != STORE_PROOF_DISCRIMINATOR:
+            _bad("a second instruction that is not a proof staging")
+        if int.from_bytes(sd[8:16], "little") != epoch_id:
+            _bad("a proof staged for a different epoch")
+        if sd[16:48] != claimant:
+            _bad("a proof staged for a different wallet")
+        siblings = int.from_bytes(sd[48:52], "little")
+        if siblings > MAX_PROOF_SIBLINGS:
+            _bad("a staged proof that is too long")
+        if len(sd) != 52 + siblings * 32:
+            _bad("a staged proof that is not encoded exactly")
+
+    return {
+        "lane": lane,
+        "fee_payer": b58(fee_payer),
+        "epoch_id": got_epoch,
+        "cumulative_amount": got_amount,
+        "fee": got_fee,
+        "mint": b58(mint),
+        "vault": b58(vault),
+        "rent_recipient": None if rent_recipient is None else b58(rent_recipient),
+        "blockhash": b58(blockhash),
+    }
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -458,6 +832,12 @@ def is_stale(body):
     if isinstance(body, list) and body and isinstance(body[0], dict):
         return body[0].get("error") == "stale_sweep_epoch"
     return isinstance(body, dict) and body.get("error") == "stale_sweep_epoch"
+
+
+def is_lane_changed(body):
+    """Submit refused because the claim lane changed after prepare: nothing
+    was sent and nothing was charged."""
+    return _server_refusal(body).get("error") == "claim_lane_changed"
 
 
 def is_nothing_owed(body):
@@ -702,9 +1082,31 @@ def main():
                 "right now. Nothing was attempted - try again later."
             )
             return 0
-        if int(claimable_now) == 0:
+        try:
+            owed_now = _u64(claimable_now, "claimable_now")
+            unpaid = _u64(
+                cumulative.get("cumulative_amount"), "cumulative_amount"
+            ) - _u64(cumulative.get("claimed_total"), "claimed_total")
+        except ClaimMessageError:
+            owed_now, unpaid = None, None
+        if owed_now == 0 and unpaid is not None and unpaid <= 0:
             print("Nothing to sweep - everything committed has already been paid.")
             return 0
+        if owed_now is None or (owed_now == 0 and unpaid is not None):
+            # claimable_now is cumulative_amount - claimed_total, floored at 0:
+            # a zero that leaves something unpaid, or numbers that are not
+            # whole, is a read this script cannot trust.
+            print(
+                "ERROR: the claimable read does not add up (claimable_now %r, "
+                "cumulative_amount %r, claimed_total %r). Nothing was signed and "
+                "nothing was spent. Tell your human."
+                % (
+                    claimable_now,
+                    cumulative.get("cumulative_amount"),
+                    cumulative.get("claimed_total"),
+                )
+            )
+            return 1
         claimant = body.get("claimant")
         if claimant != mine:
             print(
@@ -760,6 +1162,16 @@ def main():
                     "ERROR: refusing to sign - prepare names a relay fee of %r "
                     "but the claimable read quoted %r. Nothing was signed and "
                     "nothing was spent. Tell your human." % (prep.get("fee"), quoted)
+                )
+            try:
+                _u64(prep.get("fee"), "the fee")
+                _u64(prep.get("claimable_now"), "prepare's claimable_now")
+                _u64(prep.get("net_amount"), "prepare's net_amount")
+            except ClaimMessageError as error:
+                raise SystemExit(
+                    "ERROR: refusing to sign - prepare's numbers are not valid "
+                    "(%s). Nothing was signed and nothing was spent. Tell your "
+                    "human." % error
                 )
             if int(prep["fee"]) >= int(claimable_now):
                 raise SystemExit(
@@ -866,6 +1278,57 @@ def main():
                 "(epoch, cumulative[, fee]) but prepare described %r. Nothing was "
                 "signed and nothing was spent. Tell your human." % (in_bytes, expected)
             )
+        # Then every account of the claim, by position, and the whole message
+        # around it: the exact shape the relayer builds and nothing else.
+        # claimed_total is required: deriving it from claimable_now would make
+        # this check pass by construction.
+        try:
+            claimed_before = _u64(cumulative.get("claimed_total"), "claimed_total")
+            consistent = claimed_before + _u64(claimable_now, "claimable_now") == _u64(
+                committed, "cumulative_amount"
+            )
+        except ClaimMessageError:
+            consistent = False
+        if not consistent:
+            raise SystemExit(
+                "ERROR: refusing to sign - the claimable read does not add up "
+                "(claimed_total %r + claimable_now %r != cumulative_amount %r). "
+                "Nothing was signed and nothing was spent. Tell your human."
+                % (cumulative.get("claimed_total"), claimable_now, committed)
+            )
+        if lane == FEE_LANE and int(prep["claimable_now"]) > int(committed) - (
+            claimed_before
+        ):
+            raise SystemExit(
+                "ERROR: refusing to sign - prepare says %s is owed, more than the "
+                "%s the claimable read leaves (cumulative_amount minus "
+                "claimed_total). Nothing was signed and nothing was spent. Tell "
+                "your human."
+                % (bip(prep["claimable_now"]), bip(int(committed) - claimed_before))
+            )
+        wanted = {
+            "claimant": mine,
+            "lane": lane,
+            "epochId": epoch_id,
+            "cumulativeAmount": int(committed),
+            "claimedTotal": claimed_before,
+            "maxFee": MAX_CLAIM_FEE,
+        }
+        if lane == FEE_LANE:
+            wanted["fee"] = int(prep["fee"])
+        try:
+            inspected = inspect_claim(raw, wanted)
+        except ClaimMessageError as error:
+            raise SystemExit(
+                "ERROR: refusing to sign - the prepared transaction carries %s. "
+                "Nothing was signed and nothing was spent. Tell your human." % error
+            )
+        if inspected["blockhash"] != blockhash:
+            raise SystemExit(
+                "ERROR: refusing to sign - the message is pinned to blockhash %s "
+                "but prepare named %s. Nothing was signed and nothing was spent. "
+                "Tell your human." % (inspected["blockhash"], blockhash)
+            )
         swept = claimable_now
         if lane == FEE_LANE:
             swept = net
@@ -883,6 +1346,9 @@ def main():
                     "epoch_id": epoch_id,
                     "recent_blockhash": blockhash,
                     "signature": sign(seed, raw).hex(),
+                    # The lane these bytes were prepared on: the server sends
+                    # the claim on no other.
+                    "lane": lane,
                 },
             )
         except NotSent:
@@ -896,6 +1362,11 @@ def main():
             )
         if status == 409 and is_stale(res):
             retry_reason = "stale"
+            continue
+        if status == 409 and is_lane_changed(res):
+            # The server switched how sweeps are paid after prepare and sent
+            # nothing; these bytes are void. Read and prepare again.
+            retry_reason = "lane"
             continue
         if status == 409 and is_nothing_owed(res):
             print("Already settled - everything committed has been paid.")
@@ -951,9 +1422,10 @@ def main():
     # have looped for the other reason (and a stale submit was signed).
     if retry_reason == "lane":
         print(
-            "On the last attempt the claim lane changed between reading what you "
-            "are owed and preparing the sweep: the server is switching how agent "
-            "sweeps are paid. Nothing was spent. Run this again in a few minutes."
+            "On the last attempt the claim lane changed while this sweep was in "
+            "progress (before prepare, or between prepare and submit): the server "
+            "is switching how agent sweeps are paid. Nothing was spent. Run this "
+            "again in a few minutes."
         )
         return 0
     print(
