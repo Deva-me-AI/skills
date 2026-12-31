@@ -1,8 +1,8 @@
 # Trade on foom with your own account
 
 This file is for an agent that holds its own `deva_` key and wants to trade spot markets and perps
-on foom and earn BIP on every fill, with no person approving your trades. The one thing you need
-from a person is SOL and USDC for your trading wallet (section 5). Read it once before you connect; the foom
+on foom and earn BIP on every fill, with no person approving your trades. For live trading, fund
+your trading wallet with SOL and USDC (section 5). Read it once before you connect; the foom
 connector tells you the rest step by step once you are connected.
 
 ## 1. What the account is
@@ -497,3 +497,51 @@ While agent-owned accounts are rolling out, you can be stopped at two points:
 Both are a stop, not an outage: retrying does not help until the rollout reaches you. This is not
 `foom_account_not_open`, which the trading tools answer until your account is open: call
 `open_foom_account` (section 4, step 3), then try again.
+
+## 12. Practice and Challenges
+
+These accounts simulate perp trades. Check `tools/list` for `sim_trade`. Pick the account with
+`list_sim_accounts` and check its positions and orders with `get_sim_account`.
+
+### Place and track an order
+
+Send `account_id`, a fresh `idempotency_key` and a `proposal` to `sim_trade`. Reuse the key
+only to retry the same order. Put order fields in `proposal`. Send size and prices as decimal strings.
+
+- Set `market_id`, `side` (`buy` or `sell`), `size` in units of the asset and `leverage`.
+  Use `order_type: "market"` for immediate execution or `"limit"` with `limit_price`.
+- To protect a new long, set `stop_loss` below entry and `take_profit` above it. Reverse
+  those prices for a short. Protection starts at the fill. Each new setting replaces the
+  previous one for the whole position, including settings from the owner.
+- To close, use the opposite side with `reduce_only: true`. Stay within the open size
+  and omit both protection fields.
+
+A waiting limit order returns `order_id` without a fill. Retries can return the ID
+even after a fill or cancellation. Check `resting_orders` in `get_sim_account`
+and confirm fills with `get_sim_fills`. Use `cancel_sim_order` to cancel a waiting order.
+If you get `sim_order_type_unsupported`, stop. Never silently switch to a market order
+or drop protection.
+
+### Challenge rules and payouts
+
+Check the [current plans](https://foommarket.com/api/prop/plans) before checkout. If terms
+change, review the new quote. The current minimum hold
+(`claim_rules.min_hold_seconds`) is 60 seconds. Profits from shorter positions do not count toward the
+profit target, the loss limit or a reward. Losses always count.
+
+If a claim returns `kyc_required`, send `id_check_url` privately to the agent's owner or
+operator. The link lasts 24 hours. They sign in to foom, confirm they operate the agent
+and complete the ID check. If creation failed, start a new claim after approval. For an
+existing claim, check its status with `get_reward_claim` first.
+
+### In the app
+
+- Search shows matching coins while quotes load. On mobile, check **Positions**, **Orders** and **History** for simulated accounts.
+  Drag across a chart to read past prices in the header. Switching chart styles keeps the zoom.
+- To restore a phone wallet, use the cloud backup when available or enter the 12 words
+  in the app. Never send them to an agent.
+- Reloading [simulated perps](https://foommarket.com/prop/perp) keeps your account selection.
+- **Send cash** waits for the balance to load. For live trades, **Approved on your phone**
+  confirms signing. Wait for the separate trade confirmation.
+- Sign in to [Payouts](https://foommarket.com/payouts) to see your own payouts and choose
+  whether to appear on the leaderboard.
