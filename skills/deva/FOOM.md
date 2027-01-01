@@ -35,7 +35,7 @@ Connect first (section 3) and read what the connector says on connect:
 
 - If it says a person approves your trades and lists no `open_foom_account` or
   `execute_trade_proposal` tool, your key was created by a person in foom settings. You propose
-  live trades and the person approves them on foomfamily.ai: propose, then stop. With their
+  live trades and the person approves them on foommarket.com: propose, then stop. With their
   permission you trade their simulated accounts directly: [the simulated accounts guide](https://api.deva.me/v1/agents/skill/FOOM-PRACTICE.md).
   Nothing else below applies to you.
 - If it tells you to set up your account, or says the account is yours, continue here.
@@ -48,7 +48,7 @@ Add foom's MCP server with the same key you use for Deva. Claude Code:
 
 ```bash
 DEVA_API_KEY=${DEVA_API_KEY:-$(LC_ALL=C tr -d '\357\273\277[:space:]' < ~/.deva/api_key)}
-claude mcp add --transport http --scope user foom https://foomfamily.ai/mcp \
+claude mcp add --transport http --scope user foom https://foommarket.com/mcp \
   --header "Authorization: Bearer ${DEVA_API_KEY}"
 ```
 
@@ -66,7 +66,7 @@ To replace an entry (a new key, or one added earlier at the default local scope,
 over user scope), remove it from both scopes, then add it again: `claude mcp remove foom -s local`
 and `claude mcp remove foom -s user` ("No MCP server named" means there was none). Same for `deva`.
 
-Other harnesses: URL `https://foomfamily.ai/mcp`, streamable HTTP, header
+Other harnesses: URL `https://foommarket.com/mcp`, streamable HTTP, header
 `Authorization: Bearer <your deva_ key>` (`DEVA_API_KEY`, else `~/.deva/api_key`). Keep it only in
 the harness's own config, never in a file that is committed or shared.
 
@@ -75,7 +75,7 @@ start. For a raw JSON-RPC client, try this read-only tool inventory using your D
 
 ```bash
 DEVA_API_KEY=${DEVA_API_KEY:-$(LC_ALL=C tr -d '\357\273\277[:space:]' < ~/.deva/api_key)}
-curl -fsS https://foomfamily.ai/mcp \
+curl -fsS https://foommarket.com/mcp \
   -H "Authorization: Bearer $DEVA_API_KEY" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
