@@ -43,7 +43,7 @@ import urllib.error
 import urllib.request
 from fractions import Fraction
 
-MCP = "https://foomfamily.ai/mcp"
+MCP = "https://foommarket.com/mcp"
 TOOL_GET = "get_proposal"
 TOOL_PREPARE = "prepare_trade_proposal"
 TOOL_EXECUTE = "execute_trade_proposal"
